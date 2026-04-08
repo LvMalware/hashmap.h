@@ -113,6 +113,9 @@ ARENADEF void arena_deinit(p_arena arena) {
         next = region->next;
         _ARENA_BACKEND_DEALLOC(region, sizeof(*region) + region->size);
     }
+
+    arena->head = NULL;
+    arena->tail = NULL;
     arena->total = 0;
 }
 
