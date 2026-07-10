@@ -16,153 +16,215 @@
  *  along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+/*
+ * // Example usage:
+ *
+ * #include <stdio.h>
+ * #define HASHMAP_IMPLEMENTATION
+ * #incude "hashmap.h"
+ *
+ * struct item {
+ *      s_hashkey  key;
+ *      int value;
+ * };
+ *
+ * int main() {
+ *      s_hashmap hm;
+ *      hashmap_init(&hm);
+ *      struct item some_item = {
+ *          .key = HASHMAP_KEY("foo"),
+ *          .value = 1337,
+ *      };
+ *
+ *      hashmap_put(&hm, &some_item.key);
+ *
+ *      s_hashkey *found;
+ *      if ((found = hashmap_get(&hm, HASHMAP_KEY("foo"))) != NULL) {
+ *          struct item *foo = HASHMAP_ITEM(found, struct item, key); // <- key pointer, container struct, key field
+ *          printf("Key foo has value %d\n", foo->value);
+ *      } else {
+ *          printf("Key foo was not found\n");
+ *      }
+ *
+ *      hashmap_deinit(&hm);
+ *
+ *      return 0;
+ * }
+ */
+
 #ifndef __HASHMAP_H
 #define __HASHMAP_H
 
-#include <stdint.h>
+#include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* HMAP_DEF -> you can define 'static inline' if you want */
+#ifndef HMAP_DEF
+#define HMAP_DEF
+#endif /* HMAP_DEF */
+
+/* maximum load factor -> insertion becomes slower as the load factor increases */
+#ifndef HASHMAP_LOAD_FACTOR
+#define HASHMAP_LOAD_FACTOR 0.8
+#endif /* HASHMAP_LOAD_FACTOR */
+
 /* initial size of the hashmap, set as a power of 2 for convenience. */
 #define HASHMAP_CAP_DEFAULT ((size_t)8)
-#define HASHMAP_CAP_MASK(hm) ((hm).capacity - 1)
+/* helper macro to cast a s_hashkey * into the containing item structure */
+#define HASHMAP_ITEM(keyptr, type, field) (type *)((char *)keyptr-offsetof(type, field))
+/* helper macro to cast a cstr into an hashmap_key struct */
+#define HASHMAP_KEY(cstr) (s_hashkey){ .size = strlen(cstr), .data = (char *)cstr }
+/* helper macro to check if two keys match */
+#define HASHMAP_MATCHES(key_a, key_b) ((key_a).size == (key_b).size && \
+                                       (key_a).data[0] == (key_b).data[0] && \
+                                       memcmp((key_a).data, (key_b).data, (key_a).size) == 0)
 
-typedef struct {
-    uint8_t *key;                /* pointer to the key bytes */ 
-    uint32_t len;                /* number of bytes in the key */ 
-    uint8_t used;                /* set to 1 if this entry is being used */
-} s_hashmap_meta;
+typedef struct hashmap_key {
+    size_t  size;
+    char *  data;
+} s_hashkey;
 
-#define MAKE_HASHMAP(type) \
-    size_t count;                /* number of occupied entries */ \
-    ssize_t index;               /* used when searching for a key */ \
-    size_t capacity;             /* Total capacity of the hashmap, will grow as needed */ \
-    uint32_t maxcol;             /* the maximum number of collisions we found, used as a higher limit on lookup */ \
-    struct { \
-        s_hashmap_meta meta; /*  metadata of the entry */\
-        type data;               /* the actual data that this entry holds */ \
-    } *items
+typedef struct hashmap {
+    size_t          size;
+    size_t          max_col;
+    size_t          capacity;
+    s_hashkey **    items;
+} s_hashmap;
 
-static inline size_t hashmap_hash(const uint8_t *str, uint32_t len) {
-    /* FNV-1 hash */
+/* FNV-1a hash */
+static inline size_t hashmap_hash(s_hashkey key) {
     size_t i, hash = 0xcbf29ce484222325;
-    for (i = 0; i < len; i ++) {
+    for (i = 0; i < key.size; ++ i) {
+        hash ^= key.data[i];
         hash *= 0x100000001b3;
-        hash ^= str[i];
     }
     return hash;
 }
 
-static inline ssize_t hashmap_lookup(const void *items, size_t itemlen, size_t capacity, uint32_t maxcol, const uint8_t *str, uint32_t len) {
-    if (!items) return -1;
-    size_t mask = capacity - 1;
-    size_t index = hashmap_hash(str, len) & mask;
-    uint32_t col = 0;
-    while (col <= maxcol) {
-        const s_hashmap_meta *meta = (void *)((size_t)items + index * itemlen);
-        if (meta->used && meta->key[0] == str[0] && meta->len == len && memcmp(str, meta->key, len) == 0) return index;
-        col ++;
-        index = (index + 1) & mask;
-    }
-    return -1;
-}
-
-
-#define hashmap_init_cap(hm, cap) do { \
-    (hm).items = calloc((cap), sizeof(*(hm).items)); \
-    if ((hm).items == NULL) { \
-        fprintf(stderr, "%s:%d: Failed to init hashmap: calloc() failed to allocate %lu bytes\n", __FILE__, __LINE__, (size_t)(cap)); \
-        abort(); \
-    } \
-    (hm).count = 0; \
-    (hm).maxcol = 0; \
-    (hm).capacity = (cap); \
-} while (0)
-
-#define hashmap_deinit(hm) do { \
-    (hm).count = 0; \
-    (hm).capacity = 0; \
-    free((hm).items); \
-    (hm).items = NULL; \
-} while (0)
-
-#define hashmap_at(hm, index) (hm).items[(index)].data
-#define hashmap_get(hm, kstr, klen) ((hm).index = hashmap_lookup((hm).items, sizeof(*(hm).items), (hm).capacity, (hm).maxcol, (uint8_t *)(kstr), (klen)), (hm).items[(hm).index].data)
-#define hashmap_init(hm) hashmap_init_cap(hm, HASHMAP_CAP_DEFAULT) 
-#define hashmap_avail(hm) ((hm).capacity - (hm).count)
-#define hashmap_index(hm, kstr, klen) ((hm).index = hashmap_lookup((hm).items, sizeof(*(hm).items), (hm).capacity, (hm).maxcol, (uint8_t *)(kstr), (klen)), (hm).index)
-#define hashmap_contains(hm, kstr, klen) ((hm).index = hashmap_lookup((hm).items, sizeof(*(hm).items), (hm).capacity, (hm).maxcol, (uint8_t *)(kstr), (klen)), (hm).index >= 0)
-#define hashmap_match_item(item, kbuf, klen) ((kbuf)[0] == (item).meta.key[0] && klen == (item).meta.len && memcmp((kbuf), (item).meta.key, (klen)) == 0)
-
-#define hashmap_put_nogrow(hm, value, kbuf, klen) do { \
-    if ((hm).count >= (hm).capacity) abort(); /* This should not happen */ \
-    uint32_t __hashmap_put_nogrow_count = 0; \
-    size_t __hashmap_put_nogrow_mask = HASHMAP_CAP_MASK(hm); \
-    size_t __hashmap_put_nogrow_index = hashmap_hash((uint8_t *)(kbuf), (uint32_t)(klen)) & __hashmap_put_nogrow_mask; \
-    while ((hm).items[__hashmap_put_nogrow_index].meta.used) { \
-        if (hashmap_match_item((hm).items[__hashmap_put_nogrow_index], (kbuf), (klen))) break; \
-        __hashmap_put_nogrow_count += 1; \
-        __hashmap_put_nogrow_index = (__hashmap_put_nogrow_index + 1) & __hashmap_put_nogrow_mask; \
-    } \
-    (hm).items[__hashmap_put_nogrow_index].data = value; \
-    if ((hm).items[__hashmap_put_nogrow_index].meta.used) break; \
-    (hm).items[__hashmap_put_nogrow_index].meta.len = (uint32_t)klen; \
-    (hm).items[__hashmap_put_nogrow_index].meta.key = (uint8_t *)kbuf; \
-    (hm).items[__hashmap_put_nogrow_index].meta.used = 1; \
-    (hm).count ++; \
-    if ((hm).maxcol < __hashmap_put_nogrow_count) (hm).maxcol = __hashmap_put_nogrow_count; \
-} while (0)
-
-#define hashmap_grow(hm) do { \
-    __typeof__((hm)) __hashmap_grow_tmp = { 0 }; \
-    hashmap_init_cap(__hashmap_grow_tmp, (hm).capacity << 1); \
-    size_t __hashmap_grow_index; \
-    for (__hashmap_grow_index = 0; __hashmap_grow_index < (hm).capacity; __hashmap_grow_index ++) { \
-        if ((hm).items[__hashmap_grow_index].meta.used) { \
-            hashmap_put_nogrow(__hashmap_grow_tmp, (hm).items[__hashmap_grow_index].data, (hm).items[__hashmap_grow_index].meta.key, (hm).items[__hashmap_grow_index].meta.len); \
-        } \
-    } \
-    hashmap_deinit((hm)); \
-    (hm).items = __hashmap_grow_tmp.items; \
-    (hm).count = __hashmap_grow_tmp.count; \
-    (hm).maxcol = __hashmap_grow_tmp.maxcol; \
-    (hm).capacity = __hashmap_grow_tmp.capacity; \
-} while (0)
-
-#define hashmap_shrink(hm) do { \
-    /* do not shrink if the current occupation is more than 1/4 of the capacity */ \
-    if ((hm).count > (hm).capacity / 4) break; \
-    __typeof__((hm)) __hashmap_shrink_tmp = { 0 }; \
-    hashmap_init_cap(__hashmap_shrink_tmp, (hm).capacity >> 1); \
-    size_t __hashmap_shrink_index; \
-    for (__hashmap_shrink_index = 0; __hashmap_shrink_index < (hm).count; __hashmap_shrink_index ++) { \
-        if ((hm).items[__hashmap_shrink_index].meta.used) { \
-            hashmap_put_nogrow(__hashmap_shrink_tmp, (hm).items[__hashmap_shrink_index].data, (hm).items[__hashmap_shrink_index].meta.key, (hm).items[__hashmap_shrink_index].meta.len); \
-        } \
-    } \
-    hashmap_deinit((hm)); \
-    (hm).items = __hashmap_shrink_tmp.items; \
-    (hm).count = __hashmap_shrink_tmp.count; \
-    (hm).maxcol = __hashmap_shrink_tmp.maxcol; \
-    (hm).capacity = __hashmap_shrink_tmp.capacity; \
-} while (0)
-
-#define hashmap_put(hm, value, kbuf, klen) do { \
-    /* calculate the load factor. If bigger than 0.7, we increase the hashmap's capacity and reinsert everything */ \
-    if ((double)(hm).count / (double)(hm).capacity >= 0.7) { \
-        hashmap_grow((hm)); \
-    } \
-    hashmap_put_nogrow((hm), (value), (kbuf), (klen)); \
-} while (0)
-
-#define hashmap_remove(hm, kbuf, klen) do { \
-    /* this will leave a gap on the item buffer */ \
-    ssize_t __hashmap_remove_index = -1; \
-    hashmap_index_var((hm), __hashmap_remove_index, (kbuf), (klen)); \
-    if (__hashmap_remove_index >= 0) { \
-        (hm).items[__hashmap_remove_index].meta.used = 0; /* lazy removal */ \
-        (hm).count --; \
-    } \
-} while (0)
+void hashmap_init(s_hashmap *const);
+void hashmap_deinit(s_hashmap *const);
+void hashmap_init_cap(s_hashmap *const, size_t);
+s_hashkey *hashmap_get(s_hashmap *const, s_hashkey);
+void hashmap_put(s_hashmap *const, s_hashkey *const);
+void hashmap_resize(s_hashmap *const, size_t);
+s_hashkey *hashmap_remove(s_hashmap *const, s_hashkey);
 
 #endif /* hashmap.h */
+
+#ifdef HASHMAP_IMPLEMENTATION
+
+#ifndef HASHMAP_IMPLEMENTATION_PRESENT
+#define HASHMAP_IMPLEMENTATION_PRESENT
+
+/* initialize the hashmap with the specified capacity */
+HMAP_DEF void hashmap_init_cap(s_hashmap *const hm, size_t cap) {
+    hm->size = 0;
+    hm->max_col = 0;
+    hm->capacity = cap;
+    if ((hm->items = malloc(cap * sizeof(hm->items[0]))) == NULL) {
+        fprintf(stderr, "%s:%d: Failed to allocate %lu bytes.\n", __FILE__, __LINE__, sizeof(hm->items[0]) * cap);
+        abort();
+    }
+    memset(hm->items, 0, sizeof(hm->items[0]) * cap);
+}
+
+/* initialize the hashmap with a capacity of HASHMAP_CAP_DEFAULT items */
+HMAP_DEF void hashmap_init(s_hashmap *const hm) {
+    hashmap_init_cap(hm, HASHMAP_CAP_DEFAULT);
+}
+
+/* free the memory used by the hashmap. Note that this will not free the memory used by keys, so you must handle that
+ * youself if necessary */
+HMAP_DEF void hashmap_deinit(s_hashmap *const hm) {
+    free(hm->items);
+    memset(hm, 0, sizeof(*hm));
+}
+
+/* inserts the key into the hashmap. Initialization and resizing is performed as needed */
+HMAP_DEF void hashmap_put(s_hashmap *const hm, s_hashkey *const item) {
+    size_t hash, i;
+
+    if (hm->capacity == 0) {
+        hashmap_init(hm);
+    } else if ((double)hm->size/(double)hm->capacity >= HASHMAP_LOAD_FACTOR) {
+        hashmap_resize(hm, hm->capacity << 1);
+    }
+
+    i = 0;
+    hash = hashmap_hash(*item) % hm->capacity;
+    while (hm->items[hash] != NULL && !HASHMAP_MATCHES(*hm->items[hash], *item)) {
+        ++ i;
+        hash = (hash + 1) % hm->capacity;
+    }
+
+    if (i > hm->max_col) {
+        hm->max_col = i;
+    }
+
+    if (hm->items[hash] == NULL) {
+        ++ hm->size;
+    }
+
+    hm->items[hash] = item;
+}
+
+/* search and return a given key (or NULL if the key isn't found) */
+HMAP_DEF s_hashkey *hashmap_get(s_hashmap *const hm, s_hashkey key) {
+    size_t hash, i;
+
+    hash = hashmap_hash(key) % hm->capacity;
+
+    for (i = 0; i <= hm->max_col; ++ i) {
+        if (hm->items[hash] != NULL && HASHMAP_MATCHES(key, *hm->items[hash])) {
+            return hm->items[hash];
+        }
+        hash = (hash + 1) % hm->capacity;
+    }
+
+    return NULL;
+}
+
+/* re-hash and re-insert all items, changing the current hash capacity. The new capacity cannot be decreased if this 
+ * would cause the load factor to increase beyond HASHMAP_LOAD_FACTOR */
+HMAP_DEF void hashmap_resize(s_hashmap *const hm, size_t capacity) {
+    if ((HASHMAP_LOAD_FACTOR * capacity) >= hm->size) {
+        s_hashmap new_hm;
+        hashmap_init_cap(&new_hm, capacity);
+
+        size_t i;
+        for (i = 0; i < hm->capacity; ++ i) {
+            if (hm->items[i] != NULL) {
+                hashmap_put(&new_hm, hm->items[i]);
+            }
+        }
+
+        hashmap_deinit(hm);
+        *hm = new_hm;
+    }
+}
+
+/* removes and returns the specified key. Note that key removals may leave holes in the hashmap that would make the
+ * search less efficient. It is recommended to use hashmap_resize() afterwards if many keys are being removed */
+HMAP_DEF s_hashkey *hashmap_remove(s_hashmap *const hm, s_hashkey key) {
+    size_t hash, i;
+    s_hashkey *found;
+
+    hash = hashmap_hash(key) % hm->capacity;
+
+    for (i = 0; i <= hm->max_col; ++ i) {
+        if ((found = hm->items[hash]) != NULL && HASHMAP_MATCHES(key, *found)) {
+            -- hm->size;
+            hm->items[i] = NULL;
+            return found;
+        }
+        hash = (hash + 1) % hm->capacity;
+    }
+
+    return NULL;
+}
+
+#endif /* HASHMAP_IMPLEMENTATION_PRESENT */
+
+#endif /* HASHMAP_IMPLEMENTATION.h */
