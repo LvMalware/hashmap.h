@@ -216,7 +216,7 @@ HMAP_DEF s_hashkey *hashmap_remove(s_hashmap *const hm, s_hashkey key) {
     for (i = 0; i <= hm->max_col; ++ i) {
         if ((found = hm->items[hash]) != NULL && HASHMAP_MATCHES(key, *found)) {
             -- hm->size;
-            hm->items[i] = NULL;
+            hm->items[hash] = NULL;
             return found;
         }
         hash = (hash + 1) % hm->capacity;
@@ -227,4 +227,4 @@ HMAP_DEF s_hashkey *hashmap_remove(s_hashmap *const hm, s_hashkey key) {
 
 #endif /* HASHMAP_IMPLEMENTATION_PRESENT */
 
-#endif /* HASHMAP_IMPLEMENTATION.h */
+#endif /* HASHMAP_IMPLEMENTATION */
